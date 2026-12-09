@@ -1,4 +1,4 @@
-"""Local Flow: hold Right Ctrl, speak, release -> cleaned text is pasted where your cursor is.
+"""Local Flow: double-tap Ctrl+Win, speak, tap Ctrl+Win again -> cleaned text is pasted where your cursor is.
 Speech-to-text runs locally (Whisper on GPU); only the text goes to OpenRouter for cleanup."""
 import glob, json, os, sys, threading, time, urllib.request
 
@@ -11,7 +11,8 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 import keyboard, numpy as np, pyperclip, sounddevice as sd
 from faster_whisper import WhisperModel
 
-HOTKEY = os.environ.get("FLOW_HOTKEY", "right ctrl")
+HOTKEY = os.environ.get("FLOW_HOTKEY", "left ctrl+left windows")
+DOUBLE_TAP = 0.5  # seconds allowed between the two taps
 MODEL = os.environ.get("OPENROUTER_MODEL", "anthropic/claude-haiku-5.5")
 API_KEY = os.environ.get("OPENROUTER_API_KEY")
 RATE = 16000
@@ -56,6 +57,8 @@ def transcribe(model, audio):
 def paste(text):
     old = pyperclip.paste()
     pyperclip.copy(text)
+    while keyboard.is_pressed("windows"):  # Win still held would turn Ctrl+V into Win+Ctrl+V
+        time.sleep(0.02)
     keyboard.send("ctrl+v")
     time.sleep(0.3)  # let the target app read the clipboard before restoring it
     pyperclip.copy(old)
@@ -72,15 +75,13 @@ def main():
         if recording.is_set():
             chunks.append(data.copy())
 
-    def start(_):
+    def start():
         if not recording.is_set():
             chunks.clear()
             recording.set()
             print("● listening...", end="\r")
 
-    def stop(_):
-        if not recording.is_set():
-            return
+    def stop():
         recording.clear()
         audio = np.concatenate(chunks).flatten() if chunks else np.zeros(0, np.float32)
         if len(audio) < RATE * 0.3:  # ignore accidental taps
@@ -95,10 +96,22 @@ def main():
             paste(text)
         print(f"[{time.time() - t:.1f}s] {text}")
 
-    keyboard.on_press_key(HOTKEY, start)
-    keyboard.on_release_key(HOTKEY, stop)
+    last_tap = [0.0]
+
+    def on_combo():
+        # double-tap starts recording, a single tap while recording stops it
+        now = time.time()
+        if recording.is_set():
+            stop()
+        elif now - last_tap[0] < DOUBLE_TAP:
+            start()
+            now = 0.0  # so the stop tap can't count as half of a new double-tap
+        last_tap[0] = now
+
+    # trigger_on_release: fires once per tap, not on every key-repeat while held
+    keyboard.add_hotkey(HOTKEY, on_combo, trigger_on_release=True)
     with sd.InputStream(samplerate=RATE, channels=1, dtype="float32", callback=on_audio):
-        print(f"Ready. Hold [{HOTKEY}] and speak. Ctrl+C to quit.")
+        print(f"Ready. Double-tap [{HOTKEY}] to start, tap once to finish. Ctrl+C to quit.")
         keyboard.wait()
 
 
