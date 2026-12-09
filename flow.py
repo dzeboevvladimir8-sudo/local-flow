@@ -1,6 +1,6 @@
-"""Local Flow: double-tap Ctrl+Win, speak, tap Ctrl+Win again -> cleaned text is pasted where your cursor is.
-Speech-to-text runs locally (Whisper on GPU); only the text goes to OpenRouter for cleanup."""
-import glob, json, os, sys, threading, time, urllib.request
+"""Local Flow core: Whisper speech-to-text (local GPU), OpenRouter cleanup, Ctrl+Win tap detection, paste.
+The desktop app (tray, pill, history, notes) is app.py."""
+import glob, json, os, sys, time, urllib.request
 
 # pip's nvidia-cublas/cudnn wheels put their DLLs here; Whisper's GPU backend needs them on PATH.
 for d in glob.glob(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", "*", "bin")):
@@ -8,7 +8,7 @@ for d in glob.glob(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", "*
     os.environ["PATH"] = d + os.pathsep + os.environ["PATH"]
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-import keyboard, numpy as np, pyperclip, sounddevice as sd
+import keyboard, numpy as np, pyperclip
 from faster_whisper import WhisperModel
 
 DOUBLE_TAP = 0.6  # seconds allowed between the two taps
@@ -55,25 +55,35 @@ def load_whisper():
         return WhisperModel("base", device="cpu", compute_type="int8")
 
 
-def clean(text):
-    """Send transcript to OpenRouter; on any failure return the raw transcript so nothing is lost."""
+def ask(system, text, timeout=15):
+    """One OpenRouter chat call. Returns None on any failure so callers can fall back."""
     if not API_KEY or not text:
-        return text
+        return None
     body = json.dumps({"model": MODEL, "temperature": 0, "messages": [
-        {"role": "system", "content": PROMPT}, {"role": "user", "content": text}]}).encode()
+        {"role": "system", "content": system}, {"role": "user", "content": text}]}).encode()
     req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", body, {
         "Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return json.load(r)["choices"][0]["message"]["content"].strip() or text
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)["choices"][0]["message"]["content"].strip() or None
     except Exception as e:
-        print(f"Cleanup failed ({e}); pasting raw text.")
-        return text
+        print(f"OpenRouter call failed ({e}).")
+        return None
+
+
+def clean(text):
+    """AI cleanup; falls back to the raw transcript so nothing is lost."""
+    return ask(PROMPT, text) or text
+
+
+def transcribe_segments(model, audio):
+    """[(start_seconds, text), ...]; VAD skips silence but timestamps stay on the original timeline."""
+    segments, _ = model.transcribe(audio, beam_size=1, vad_filter=True)
+    return [(s.start, s.text.strip()) for s in segments if s.text.strip()]
 
 
 def transcribe(model, audio):
-    segments, _ = model.transcribe(audio, beam_size=1, vad_filter=True)
-    return " ".join(s.text.strip() for s in segments).strip()
+    return " ".join(t for _, t in transcribe_segments(model, audio))
 
 
 def paste(text):
@@ -86,68 +96,15 @@ def paste(text):
     pyperclip.copy(old)
 
 
-def main():
-    if not API_KEY:
-        print("OPENROUTER_API_KEY not set: text will be pasted without AI cleanup.")
-    print("Loading Whisper...")
-    model = load_whisper()
-    chunks, recording = [], threading.Event()
-
-    def on_audio(data, *_):
-        if recording.is_set():
-            chunks.append(data.copy())
-
-    def start():
-        if not recording.is_set():
-            chunks.clear()
-            recording.set()
-            print("● listening...", end="\r")
-
-    def stop():
-        recording.clear()
-        audio = np.concatenate(chunks).flatten() if chunks else np.zeros(0, np.float32)
-        if len(audio) < RATE * 0.3:  # ignore accidental taps
-            return
-        threading.Thread(target=process, args=(audio,), daemon=True).start()
-
-    def process(audio):
-        t = time.time()
-        raw = transcribe(model, audio)
-        text = clean(raw)
-        if text:
-            paste(text)
-        print(f"[{time.time() - t:.1f}s] {text}")
-
-    last_tap = [0.0]
-
-    def on_combo():
-        # double-tap starts recording, a single tap while recording stops it
-        now = time.time()
-        if recording.is_set():
-            print("■ stopped, processing...")
-            stop()
-        elif now - last_tap[0] < DOUBLE_TAP:
-            start()
-            now = 0.0  # so the stop tap can't count as half of a new double-tap
-        else:
-            print("tap (tap again to start)")
-        last_tap[0] = now
-
-    keyboard.hook(tap_detector(on_combo))
-    with sd.InputStream(samplerate=RATE, channels=1, dtype="float32", callback=on_audio):
-        print("Ready. Tap Ctrl+Win twice to start, once to finish. Ctrl+C to quit.")
-        keyboard.wait()
+def read_wav(path):
+    import wave
+    with wave.open(str(path)) as w:
+        return np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--test"]:
-        # self-check: transcribe a wav file passed via FLOW_TEST_WAV, then clean it
-        import wave
-        with wave.open(os.environ["FLOW_TEST_WAV"]) as w:
-            a = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
-        raw = transcribe(load_whisper(), a)
-        print("RAW:  ", raw)
-        print("CLEAN:", clean(raw))
-        assert raw, "transcription was empty"
-    else:
-        main()
+    # self-check: python flow.py <file.wav>  -> transcribe it, then clean it (the app itself is app.py)
+    raw = transcribe(load_whisper(), read_wav(sys.argv[1]))
+    print("RAW:  ", raw)
+    print("CLEAN:", clean(raw))
+    assert raw, "transcription was empty"
