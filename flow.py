@@ -1,6 +1,6 @@
 """Local Flow core: Whisper speech-to-text (local GPU), OpenRouter cleanup, Ctrl+Win tap detection, paste.
 The desktop app (tray, pill, history, notes) is app.py."""
-import glob, json, os, sys, time, urllib.request
+import glob, json, os, re, sys, time, urllib.request
 from pathlib import Path
 
 # pip's nvidia-cublas/cudnn wheels put their DLLs here; Whisper's GPU backend needs them on PATH.
@@ -39,10 +39,25 @@ def words():
     return [w.strip() for w in WORDS.read_text(encoding="utf-8").splitlines() if w.strip()] if WORDS.exists() else []
 
 
+_F = r"(?:u+m+|u+h+|uhm|erm|hmm+)\b,?\s*"
+FILLER = re.compile(r"\b" + _F, re.I)
+LEAD = re.compile(r"(^|[.!?]\s+)(?:" + _F + r")+(\w)", re.I)  # filler opening a sentence
+
+
+def strip_fillers(text):
+    """Offline fallback when the AI cleanup is unavailable: drop um/uh, fix the leftovers."""
+    text = LEAD.sub(lambda m: m[1] + m[2].upper(), text.strip())
+    text = FILLER.sub("", text)
+    text = re.sub(r",\s*([,.?!])", r"\1", text)  # "the, uh." -> "the,." -> "the."
+    text = re.sub(r"\b(\w+) \1\b", r"\1", text, flags=re.I)  # "the the" -> "the"
+    return re.sub(r"\s{2,}", " ", text).strip()
+
+
 def whisper_prompt(recent, ctx):
     """Primer that biases Whisper toward words on screen, in recent dictations and in words.txt.
     Whisper keeps only the end (~220 tokens), so the word list goes last."""
-    return " ".join([ctx.get("text", "")[-400:], *recent, ", ".join(words())]).strip() or None
+    # recent dictations without fillers: Whisper copies the primer's style, "uh"s included
+    return " ".join([ctx.get("text", "")[-400:], *map(strip_fillers, recent), ", ".join(words())]).strip() or None
 
 
 def tap_detector(on_tap):
@@ -103,7 +118,7 @@ def clean(text, recent=(), ctx=None):
     if ctx.get("text"):
         parts.append("On screen:\n" + ctx["text"])
     msg = f"<context>\n{chr(10).join(parts)}\n</context>\n" if parts else ""
-    return ask(PROMPT, f"{msg}<transcript>\n{text}\n</transcript>") or text
+    return ask(PROMPT, f"{msg}<transcript>\n{text}\n</transcript>") or strip_fillers(text)
 
 
 def transcribe_segments(model, audio, prompt=None):
@@ -134,6 +149,8 @@ def read_wav(path):
 
 if __name__ == "__main__":
     # self-check: python flow.py <file.wav>  -> transcribe it, then clean it (the app itself is app.py)
+    assert strip_fillers("Uh, and also, um, the the barn, uh.") == "And also, the barn."
+    assert strip_fillers("an umbrella, uhh, hummingbird") == "an umbrella, hummingbird"
     # optional 2nd arg: a sentence of fake screen context, to test context-aware cleanup
     ctx = {"app": "Claude", "text": sys.argv[2]} if len(sys.argv) > 2 else {}
     raw = transcribe(load_whisper(), read_wav(sys.argv[1]), whisper_prompt([], ctx))
