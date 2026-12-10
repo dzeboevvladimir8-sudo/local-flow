@@ -11,6 +11,8 @@ ICON = DATA / "icon.ico"
 NOTES.mkdir(parents=True, exist_ok=True)
 if sys.stdout is None:  # pythonw has no console: keep prints in a log instead of crashing
     sys.stdout = sys.stderr = open(DATA / "log.txt", "a", encoding="utf-8", buffering=1)
+# own taskbar identity, so Windows shows our window icon instead of grouping us under pythonw's Python logo
+ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LocalFlow.App")
 
 import context, flow  # flow also puts the CUDA DLLs on PATH
 import keyboard, numpy as np, pyperclip, pystray, soundcard as sc, sounddevice as sd, tkinter as tk
