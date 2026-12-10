@@ -1,6 +1,6 @@
-"""Local Flow core: Whisper speech-to-text (local GPU), OpenRouter cleanup, Ctrl+Win tap detection, paste.
+"""Local Flow core: Whisper speech-to-text (local GPU), Claude cleanup, Ctrl+Win tap detection, paste.
 The desktop app (tray, pill, history, notes) is app.py."""
-import glob, json, os, re, sys, time, urllib.request
+import glob, os, re, sys, time
 from pathlib import Path
 
 # pip's nvidia-cublas/cudnn wheels put their DLLs here; Whisper's GPU backend needs them on PATH.
@@ -9,12 +9,12 @@ for d in glob.glob(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", "*
     os.environ["PATH"] = d + os.pathsep + os.environ["PATH"]
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-import keyboard, numpy as np, pyperclip
+import anthropic, keyboard, numpy as np, pyperclip
 from faster_whisper import WhisperModel
 
 DOUBLE_TAP = 0.6  # seconds allowed between the two taps
-MODEL = os.environ.get("OPENROUTER_MODEL", "anthropic/claude-haiku-5.5")
-API_KEY = os.environ.get("OPENROUTER_API_KEY")
+MODEL = os.environ.get("LOCAL_FLOW_MODEL", "claude-haiku-5-5")
+_client = None  # created on first use; reads ANTHROPIC_API_KEY (or an `ant auth login` sign-in)
 RATE = 16000
 
 WORDS = Path(__file__).resolve().parent / "data" / "words.txt"  # your names/terms, one per line
@@ -92,18 +92,19 @@ def load_whisper():
 
 
 def ask(system, text, timeout=15):
-    """One OpenRouter chat call. Returns None on any failure so callers can fall back."""
-    if not API_KEY or not text:
+    """One Claude call. Returns None on any failure (no key, no credit, offline, refusal) so callers can fall back."""
+    global _client
+    if not text:
         return None
-    body = json.dumps({"model": MODEL, "temperature": 0, "messages": [
-        {"role": "system", "content": system}, {"role": "user", "content": text}]}).encode()
-    req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", body, {
-        "Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.load(r)["choices"][0]["message"]["content"].strip() or None
-    except Exception as e:
-        print(f"OpenRouter call failed ({e}).")
+        _client = _client or anthropic.Anthropic(max_retries=1)
+        r = _client.with_options(timeout=timeout).messages.create(
+            model=MODEL, max_tokens=8000, system=system,
+            output_config={"effort": "low"},  # cleanup is easy; low effort keeps dictation fast
+            messages=[{"role": "user", "content": text}])
+        return "".join(b.text for b in r.content if b.type == "text").strip() or None
+    except Exception as e:  # any failure -> caller falls back to the offline result
+        print(f"Claude call failed ({type(e).__name__}: {e}).")
         return None
 
 
