@@ -12,7 +12,7 @@ NOTES.mkdir(parents=True, exist_ok=True)
 if sys.stdout is None:  # pythonw has no console: keep prints in a log instead of crashing
     sys.stdout = sys.stderr = open(DATA / "log.txt", "a", encoding="utf-8", buffering=1)
 
-import flow  # also puts the CUDA DLLs on PATH
+import context, flow  # flow also puts the CUDA DLLs on PATH
 import keyboard, numpy as np, pyperclip, pystray, soundcard as sc, sounddevice as sd, tkinter as tk
 from tkinter import ttk
 from PIL import Image, ImageDraw
@@ -28,6 +28,17 @@ STARTUP_CMD = f'"{Path(sys.executable).with_name("pythonw.exe")}" "{HERE / "app.
 
 
 # ---------- small helpers ----------
+
+class Context:
+    """Screen context read in the background; get() waits briefly for it, then gives up."""
+    def __init__(self):
+        self.value = {}
+        self.thread = threading.Thread(target=lambda: setattr(self, "value", context.grab()), daemon=True)
+        self.thread.start()
+
+    def get(self):
+        self.thread.join(timeout=3)
+        return self.value
 
 def make_icon():
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -342,23 +353,30 @@ class App:
             tone((880, 587))
             audio = np.concatenate(self.chunks).flatten() if self.chunks else np.zeros(0, np.float32)
             if len(audio) >= RATE * 0.3:  # ignore accidental taps
-                threading.Thread(target=self.process, args=(audio,), daemon=True).start()
+                threading.Thread(target=self.process, args=(audio, self.ctx), daemon=True).start()
         elif now - self.last_tap < flow.DOUBLE_TAP and self.model is not None:
             self.chunks = []
+            self.ctx = Context()  # read the screen while you talk, off the hook thread
             self.recording.set()
             tone((587, 880))
             now = 0.0  # so the finishing tap can't count as half of a new double-tap
         self.last_tap = now
 
-    def transcribe(self, audio):
+    def transcribe(self, audio, prompt=None):
         with self.model_lock:  # dictation and notes share one GPU model
-            return flow.transcribe_segments(self.model, audio)
+            return flow.transcribe_segments(self.model, audio, prompt)
 
-    def process(self, audio):
+    def recent(self, minutes=15):
+        """Last 2 dictations from the past few minutes: context for what you're saying now."""
+        cutoff = (datetime.datetime.now() - datetime.timedelta(minutes=minutes)).isoformat(timespec="seconds")
+        return [e["text"] for e in self.history[-2:] if e["time"] >= cutoff]
+
+    def process(self, audio, ctx):
         job = object(); self.jobs.add(job)
         try:
-            raw = " ".join(t for _, t in self.transcribe(audio))
-            text = flow.clean(raw)
+            ctx, recent = ctx.get(), self.recent()
+            raw = " ".join(t for _, t in self.transcribe(audio, flow.whisper_prompt(recent, ctx)))
+            text = flow.clean(raw, recent, ctx)
             if text:
                 entry = add_history(raw, text)  # saved before pasting, so a failed paste loses nothing
                 self.q.put(lambda: (self.history.append(entry), self._insert_history(entry)))
