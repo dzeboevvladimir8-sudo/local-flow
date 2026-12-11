@@ -24,7 +24,14 @@ PROMPT = """You clean up dictated text. The user message has optional <context> 
 into, its on-screen text, the speaker's recent dictations) and the <transcript> to clean.
 Return ONLY the cleaned transcript, nothing else.
 - Remove filler words (um, uh, like, you know) and false starts.
-- Apply self-corrections ("at 3, no wait, 4" -> "at 4").
+- Self-corrections: when the speaker retracts something ("wait", "no", "sorry", "actually", "I mean",
+  "scratch that", "let me rephrase", "не, ", "то есть", "вернее"), delete the retracted words AND the
+  correction cue, keep only the final version. Never keep both versions. Examples:
+  "It was no reading before bed. Sorry, wait. No screens before bed." -> "It was no screens before bed."
+  "Let's meet at 3, oh wait, no, at 4." -> "Let's meet at 4."
+  "Send it to Mark, actually no, send it to Anna." -> "Send it to Anna."
+  "Ship it Friday. Scratch that, let's not ship yet." -> "Let's not ship yet."
+  "I mean" that only adds emphasis ("I mean, it's fine") is not a correction: keep it.
 - Fix punctuation and capitalisation.
 - Speech recognition mishears words. When a word doesn't fit, replace it with the similar-sounding
   word or name that fits the sentence and the context (spell names as the context does).
