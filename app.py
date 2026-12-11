@@ -212,6 +212,10 @@ class App:
         hb.pack(fill="x", pady=(6, 0))
         ttk.Button(hb, text="Copy", command=self.copy_selected).pack(side="left")
         ttk.Button(hb, text="Copy raw transcript", command=lambda: self.copy_selected("raw")).pack(side="left", padx=6)
+        self.fix_btn = ttk.Button(hb, text="Save fix", command=self.save_fix)
+        self.fix_btn.pack(side="left")
+        ttk.Label(hb, text="Edit the text above the way it should have come out, then Save fix: "
+                           "Local Flow learns from it.", style="Hint.TLabel").pack(side="left", padx=10)
         for e in self.history:
             self._insert_history(e)
 
@@ -252,6 +256,13 @@ class App:
         e = self._selected_entry()
         if e:
             pyperclip.copy(e[field])
+
+    def save_fix(self):
+        e, text = self._selected_entry(), self.hist_text.get("1.0", "end").strip()
+        if e and text and text != e["text"]:
+            flow.save_fix(e["raw"], text)
+            self.fix_btn.config(text="Saved ✓")
+            self.root.after(1500, lambda: self.fix_btn.config(text="Save fix"))
 
     def copy_last(self):
         if self.history:
