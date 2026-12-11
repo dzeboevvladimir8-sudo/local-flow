@@ -16,6 +16,7 @@ It also has a **note-taker** that records your mic and system audio, transcribes
 
 - **Dictate:** tap `Ctrl+Win` twice to start, once to finish. The text is pasted into the active window.
 - **Notes:** start and stop from the tray icon or the app window.
+- **Teach it:** in the History tab, edit a result the way it should have come out and click **Save fix**. Your last 20 fixes are given to Claude as examples, so it learns how you talk. They're stored locally in `data/fixes.jsonl`.
 - **Your words:** put names and terms, one per line, in `data/words.txt` so Whisper spells them right.
 
 ## Setup
