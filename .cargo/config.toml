@@ -1,0 +1,4 @@
+﻿# whisper.cpp's Vulkan build breaks on long paths (MSBuild FileTracker), so build in a short folder
+[build]
+target-dir = "C:/lfb"
+

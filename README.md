@@ -2,7 +2,7 @@
 
 Voice dictation for Windows. Tap a hotkey, talk, and clean, punctuated text gets pasted wherever your cursor is.
 
-Speech-to-text runs **locally** on your GPU with Whisper (`large-v3-turbo`). A short Claude call then tidies the transcript:
+Speech-to-text runs **locally** on your GPU with Whisper (`large-v3-turbo` on whisper.cpp). It's a small native Rust app: it opens instantly and idles at about 85 MB. A short Claude call then tidies the transcript:
 
 - removes filler words (um, uh, like) and false starts
 - applies self-corrections: *"meet at 3, oh wait, no, at 4"* becomes *"meet at 4"*
@@ -21,18 +21,40 @@ It also has a **note-taker** that records your mic and system audio, transcribes
 
 ## Setup
 
-Requires Windows and Python 3.12+. An NVIDIA GPU is recommended; without one it falls back to a smaller CPU model.
+Requires Windows. Any GPU with Vulkan (NVIDIA, AMD, Intel) is used automatically; without one it runs on the CPU, slower.
+
+Build tools (once), in a new terminal afterwards:
 
 ```bat
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
+winget install Rustlang.Rustup Kitware.CMake KhronosGroup.VulkanSDK LLVM.LLVM
+```
+
+You also need Visual Studio Build Tools with the C++ workload.
+
+Models, into `models/`:
+
+```bat
+curl -L -o models/ggml-large-v3-turbo-q8_0.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin
+curl -L -o models/ggml-silero-v5.1.2.bin https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
+```
+
+Build and run:
+
+```bat
+set LIBCLANG_PATH=C:\Program Files\LLVM\bin
+cargo build --release
 setx ANTHROPIC_API_KEY "sk-ant-..."
 run.bat
 ```
 
+The build goes to `C:\lfb` (set in `.cargo/config.toml`): whisper.cpp's Vulkan build fails on long paths.
+The first launch takes about 15 s while the GPU driver compiles shaders; after that the model is ready in under 2 s.
+
 Without an API key, dictation still works, but you get the raw transcript with only um/uh removed.
 
 Set `LOCAL_FLOW_MODEL` to use a different Claude model (default `claude-haiku-5-5`).
+
+Tests: `cargo test --release` (the live ones, which call Claude, read the screen and transcribe `data/last.wav`: add `-- --ignored`).
 
 ## Privacy
 
