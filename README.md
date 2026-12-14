@@ -50,6 +50,11 @@ run.bat
 The build goes to `C:\lfb` (set in `.cargo/config.toml`): whisper.cpp's Vulkan build fails on long paths.
 The first launch takes about 15 s while the GPU driver compiles shaders; after that the model is ready in under 2 s.
 
+To dictate into apps running as administrator, Local Flow must run elevated too (Windows hides
+an admin window's keys from normal apps). Two scheduled tasks do that without a UAC prompt:
+`LocalFlow` (for shortcuts: `schtasks.exe /run /tn LocalFlow`) and `LocalFlow Startup` (same exe with
+`--hidden`; "Start with Windows" in the tray menu runs it). Create both with "Run with highest privileges".
+
 Without an API key, dictation still works, but you get the raw transcript with only um/uh removed.
 
 Set `LOCAL_FLOW_MODEL` to use a different Claude model (default `claude-haiku-5-5`).

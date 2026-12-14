@@ -115,7 +115,9 @@ fn add_history(raw: &str, text: &str) -> Entry {
     e
 }
 
-fn startup_cmd() -> String { format!("\"{}\" --hidden", std::env::current_exe().unwrap().display()) }
+// runs the "LocalFlow Startup" scheduled task (highest privileges, --hidden): an elevated app is needed to hear the
+// hotkey and paste in admin windows, and the task elevates without a UAC prompt. Task is set up by hand (README).
+fn startup_cmd() -> String { r#"schtasks.exe /run /tn "LocalFlow Startup""#.into() }
 
 unsafe fn startup_value() -> Option<String> {
     let mut buf = [0u16; 1024];

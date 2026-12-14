@@ -41,8 +41,9 @@ fn main() {
             let _ = EnumWindows(Some(show), LPARAM(0));
             return;
         }
-        // same taskbar identity as the Python version, so its pins and grouping carry over
-        let _ = SetCurrentProcessExplicitAppUserModelID(w!("LocalFlow.App"));
+        // own taskbar identity; not the Python version's "LocalFlow.App", which Explorer had cached with a generic icon.
+        // Must match System.AppUserModel.ID on the Start Menu shortcut, where the taskbar takes the icon from.
+        let _ = SetCurrentProcessExplicitAppUserModelID(w!("LocalFlow.Rust"));
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         std::fs::create_dir_all(data_dir().join("notes")).ok();
         app::run(!std::env::args().any(|a| a == "--hidden"));
