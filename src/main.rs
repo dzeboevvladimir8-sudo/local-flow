@@ -7,7 +7,7 @@ mod flow;
 mod stt;
 
 use std::{io::Write, path::PathBuf};
-use windows::{core::w, Win32::{Foundation::*, System::Threading::CreateMutexW, UI::HiDpi::*}};
+use windows::{core::w, Win32::{Foundation::*, System::Threading::CreateMutexW, UI::{HiDpi::*, Shell::SetCurrentProcessExplicitAppUserModelID}}};
 
 // shortcut: data lives in the source checkout (same folder the Python version used); move to
 // %APPDATA% if the exe is ever shipped on its own
@@ -26,6 +26,8 @@ fn main() {
         // the mutex name matches the Python version, so the two never run side by side (two hooks paste twice)
         let _mutex = CreateMutexW(None, false, w!("LocalFlowSingleInstance"));
         if GetLastError() == ERROR_ALREADY_EXISTS { return; }
+        // same taskbar identity as the Python version, so its pins and grouping carry over
+        let _ = SetCurrentProcessExplicitAppUserModelID(w!("LocalFlow.App"));
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         std::fs::create_dir_all(data_dir().join("notes")).ok();
         app::run(!std::env::args().any(|a| a == "--hidden"));

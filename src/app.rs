@@ -133,42 +133,10 @@ unsafe fn set_startup(on: bool) {
     }
 }
 
-/// Rounded accent square with white sound-wave bars, drawn at `size` px with 4x4 supersampling.
-unsafe fn make_icon(size: i32) -> HICON {
-    let rr = |x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32| {
-        let (cx, cy) = (x.clamp(x0 + r, x1 - r), y.clamp(y0 + r, y1 - r));
-        (x - cx).powi(2) + (y - cy).powi(2) <= r * r
-    };
-    let k = 64.0 / size as f32; // shapes are defined on a 64 px grid
-    let mut px = vec![0u32; (size * size) as usize];
-    for py in 0..size {
-        for pxi in 0..size {
-            let (mut inside, mut white) = (0, 0);
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    let (x, y) = ((pxi as f32 + (sx as f32 + 0.5) / 4.0) * k, (py as f32 + (sy as f32 + 0.5) / 4.0) * k);
-                    if !rr(x, y, 2.0, 2.0, 62.0, 62.0, 14.0) { continue; }
-                    inside += 1;
-                    if [14.0, 30.0, 42.0, 30.0, 14.0].iter().enumerate().any(|(i, hh): (usize, &f32)| {
-                        let bx = 9.0 + i as f32 * 10.0;
-                        rr(x, y, bx, 32.0 - hh / 2.0, bx + 6.0, 32.0 + hh / 2.0, 3.0)
-                    }) { white += 1; }
-                }
-            }
-            if inside == 0 { continue; }
-            let t = white as f32 / inside as f32;
-            let mix = |a: u8, b: u8| (a as f32 * (1.0 - t) + b as f32 * t) as u32;
-            let a = inside * 255 / 16;
-            px[(py * size + pxi) as usize] = (a << 24) | (mix(0x7c, 255) << 16) | (mix(0x5c, 255) << 8) | mix(0xff, 255);
-        }
-    }
-    let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: size, biHeight: -size, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
-    let mut bits = std::ptr::null_mut();
-    let color = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
-    std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u32, px.len());
-    let mask = CreateBitmap(size, size, 1, 1, None);
-    CreateIconIndirect(&ICONINFO { fIcon: TRUE, hbmColor: color, hbmMask: mask, ..Default::default() }).unwrap()
+/// The icon embedded by build.rs (resource 1), at `size` px.
+unsafe fn load_icon(size: i32) -> HICON {
+    let inst = GetModuleHandleW(None).unwrap();
+    HICON(LoadImageW(inst, PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).unwrap().0)
 }
 
 // ---------- window ----------
@@ -181,11 +149,11 @@ pub unsafe fn run(show: bool) {
     let dpi = GetDpiForSystem() as i32;
     let font = |weight: i32| CreateFontW(-10 * dpi / 72, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0 as u32, OUT_DEFAULT_PRECIS.0 as u32,
         CLIP_DEFAULT_PRECIS.0 as u32, CLEARTYPE_QUALITY.0 as u32, 0, w!("Segoe UI"));
-    let icon = make_icon(GetSystemMetrics(SM_CXSMICON));
+    let (icon, big) = (load_icon(GetSystemMetrics(SM_CXSMICON)), load_icon(GetSystemMetrics(SM_CXICON)));
     GDI.set((font(400), font(700), CreateSolidBrush(BG), CreateSolidBrush(FIELD), icon));
 
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(main_proc), hInstance: inst, lpszClassName: w!("LocalFlow"),
-        hbrBackground: GDI.get().2, hCursor: LoadCursorW(None, IDC_ARROW).unwrap(), hIcon: make_icon(GetSystemMetrics(SM_CXICON)), ..Default::default() });
+        hbrBackground: GDI.get().2, hCursor: LoadCursorW(None, IDC_ARROW).unwrap(), hIcon: big, ..Default::default() });
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(pill_proc), hInstance: inst, lpszClassName: w!("LocalFlowPill"),
         hCursor: LoadCursorW(None, IDC_ARROW).unwrap(), ..Default::default() });
 
@@ -194,6 +162,7 @@ pub unsafe fn run(show: bool) {
     MAIN.set(main);
     let _ = DwmSetWindowAttribute(main, DWMWA_USE_IMMERSIVE_DARK_MODE, &TRUE as *const _ as _, 4);
     send(main, WM_SETICON, ICON_SMALL as usize, icon.0 as isize);
+    send(main, WM_SETICON, ICON_BIG as usize, big.0 as isize);
 
     let child = |class: PCWSTR, text: &str, style: u32, id: i32| {
         let c = CreateWindowExW(WINDOW_EX_STYLE(0), class, &h(text), WINDOW_STYLE(WS_CHILD.0 | style), 0, 0, 0, 0,

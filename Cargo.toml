@@ -40,3 +40,6 @@ features = [
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[build-dependencies]
+embed-resource = "3"
