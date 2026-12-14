@@ -25,7 +25,22 @@ fn main() {
     unsafe {
         // the mutex name matches the Python version, so the two never run side by side (two hooks paste twice)
         let _mutex = CreateMutexW(None, false, w!("LocalFlowSingleInstance"));
-        if GetLastError() == ERROR_ALREADY_EXISTS { return; }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            // already running (usually hidden in the tray): a shortcut click should show that window
+            // shortcut: EnumWindows, not FindWindowW, which misses this window on Windows 11 26300 (seen 2026-12-14)
+            use windows::Win32::UI::WindowsAndMessaging::*;
+            unsafe extern "system" fn show(w: HWND, _: LPARAM) -> BOOL {
+                let mut buf = [0u16; 32];
+                let n = GetClassNameW(w, &mut buf) as usize;
+                if String::from_utf16_lossy(&buf[..n]) != "LocalFlow" { return TRUE; }
+                let _ = ShowWindow(w, SW_SHOW);
+                let _ = ShowWindow(w, SW_RESTORE);
+                let _ = SetForegroundWindow(w);
+                FALSE
+            }
+            let _ = EnumWindows(Some(show), LPARAM(0));
+            return;
+        }
         // same taskbar identity as the Python version, so its pins and grouping carry over
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("LocalFlow.App"));
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
