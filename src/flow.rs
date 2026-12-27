@@ -175,6 +175,12 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
         wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } } }
 }
 
+/// Taps an unassigned key, so Windows doesn't take a lone Alt/Win release as "open the menu".
+pub fn mask_key() {
+    let k = VIRTUAL_KEY(0xE8);
+    unsafe { SendInput(&[key(k, false), key(k, true)], std::mem::size_of::<INPUT>() as i32) };
+}
+
 pub fn win_held() -> bool {
     unsafe { (GetAsyncKeyState(VK_LWIN.0 as i32) as u16 & 0x8000) != 0 || (GetAsyncKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) != 0 }
 }

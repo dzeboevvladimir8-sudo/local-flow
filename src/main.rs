@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod context;
 mod flow;
+mod homework;
 mod stt;
 
 use std::{io::Write, path::PathBuf};
