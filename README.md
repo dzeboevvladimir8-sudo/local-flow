@@ -19,6 +19,7 @@ It also has a **note-taker** that records your mic and system audio, transcribes
   Claude works out which lesson just ended and adds an all-day `HW ...` event on the due date in Google Calendar.
 - **Schedule:** tap `Shift+Win` twice, say *"maths moves from Tuesday to Thursday this week"*, tap once to finish.
   Claude edits that one lesson in Google Calendar (move, cancel, or add a one-off); the other weeks stay as they are.
+  When a lesson moves to another day, its `HW ...` homework moves with it.
 - **Notes:** start and stop from the tray icon or the app window.
 - **Teach it:** in the History tab, edit a result the way it should have come out and click **Save fix**. Your last 20 fixes are given to Claude as examples, so it learns how you talk. They're stored locally in `data/fixes.jsonl`.
 - **Your words:** put names and terms, one per line, in `data/words.txt` so Whisper spells them right.
