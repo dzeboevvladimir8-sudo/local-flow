@@ -1,6 +1,6 @@
 //! Desktop app: tray icon, listening pill + sounds, dictation history, note-taker.
 //! Plain Win32 (no browser engine, no GUI toolkit), so it opens instantly and idles small.
-use crate::{audio::{self, RATE}, context::{self, Ctx}, data_dir, flow, homework, log, stt};
+use crate::{audio::{self, RATE}, context::{self, Ctx}, data_dir, flow, homework, log, schedule, stt};
 use chrono::{DateTime, Local};
 use serde_json::{json, Value};
 use std::{cell::{Cell, RefCell}, fs, path::PathBuf, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}, mpsc, Arc, LazyLock, Mutex},
@@ -14,9 +14,10 @@ const SUMMARY_PROMPT: &str = r####"Summarise this transcript of a session betwee
 a 2-3 sentence overview, then "### Key points" bullets, then "### To-dos" bullets (or "None").
 Use only what is in the transcript."####;
 const DOUBLE_TAP: Duration = Duration::from_millis(600); // allowed between the two taps
-const CTRL: u8 = 1; const WIN: u8 = 2; const ALT: u8 = 4;
+const CTRL: u8 = 1; const WIN: u8 = 2; const ALT: u8 = 4; const SHIFT: u8 = 8;
 const CTRL_WIN: u8 = CTRL | WIN; // dictate
 const ALT_WIN: u8 = ALT | WIN; // homework note
+const SHIFT_WIN: u8 = SHIFT | WIN; // schedule change
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
 // control ids (1 and 2 are IDOK/IDCANCEL, which IsDialogMessage sends for Enter/Esc)
@@ -73,8 +74,8 @@ struct Notes { started: DateTime<Local>, t0: Instant, stop: Arc<AtomicBool>, spk
 #[derive(Default)]
 struct Ui {
     last_tap: Option<(Instant, u8)>, // when, and which combo
-    keys: (u8, u8), // held modifier bits, the combo (CTRL_WIN or ALT_WIN) that was down together, or 0
-    homework: bool, // the current recording is a homework note, not a dictation
+    keys: (u8, u8), // held modifier bits, the combo (CTRL_WIN, ALT_WIN or SHIFT_WIN) that was down together, or 0
+    mode: u8, // the combo that started the current recording: what it is for
     flash: Option<(String, COLORREF, Instant)>, // message on the pill until then
     ctx: Option<mpsc::Receiver<Ctx>>,
     notes: Option<Notes>,
@@ -182,7 +183,7 @@ pub unsafe fn run(show: bool) {
         WS_TABSTOP.0 | WS_VSCROLL.0 | 0x4 | 0x40 | 0x1000); // ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN
     child(w!("BUTTON"), "History", tab | WS_VISIBLE.0, TAB_H);
     child(w!("BUTTON"), "Notes", tab | WS_VISIBLE.0, TAB_N);
-    child(w!("STATIC"), "Tap Ctrl+Win twice to dictate, Alt+Win twice to note homework; once to finish. Newest first.", 0, H_HINT);
+    child(w!("STATIC"), "Tap Ctrl+Win twice to dictate, Alt+Win for homework, Shift+Win to change your schedule; once to finish.", 0, H_HINT);
     child(w!("LISTBOX"), "", list | WS_GROUP.0, H_LIST);
     child(w!("EDIT"), "", edit, H_TEXT);
     child(w!("BUTTON"), "Copy", button, H_COPY);
@@ -433,7 +434,11 @@ unsafe fn tick() {
     for f in work { f(); }
     let notes_t0 = ui(|u| u.notes.as_ref().map(|n| n.t0));
     let state = if S.recording.load(SeqCst) {
-        Some((if ui(|u| u.homework) { "●  Homework   ·   Alt+Win to finish" } else { "●  Listening   ·   Ctrl+Win to finish" }.to_string(), RED))
+        Some((match ui(|u| u.mode) {
+            ALT_WIN => "●  Homework   ·   Alt+Win to finish",
+            SHIFT_WIN => "●  Schedule change   ·   Shift+Win to finish",
+            _ => "●  Listening   ·   Ctrl+Win to finish",
+        }.to_string(), RED))
     } else if S.jobs.load(SeqCst) > 0 {
         Some(("Processing…".into(), GREY))
     } else if let Some((text, color, _)) = ui(|u| u.flash.clone().filter(|f| Instant::now() < f.2)) {
@@ -500,19 +505,21 @@ unsafe extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
     CallNextHookEx(None, code, wp, lp)
 }
 
-/// Calls on_combo() each time Ctrl+Win or Alt+Win is pressed together and then fully released.
+/// Calls on_combo() each time Ctrl+Win, Alt+Win or Shift+Win is pressed together and then fully released.
 unsafe fn tap_event(vk: VIRTUAL_KEY, down: bool) {
     // only the left Alt: the right one is AltGr on some layouts
-    let bit = match vk { VK_LCONTROL | VK_RCONTROL | VK_CONTROL => CTRL, VK_LWIN | VK_RWIN => WIN, VK_LMENU => ALT, _ => 0 };
-    // Alt's release is never seen if the lock screen took it; a stuck Alt would block Ctrl+Win
-    let alt_up = bit != ALT && GetAsyncKeyState(VK_LMENU.0 as i32) as u16 & 0x8000 == 0;
+    let bit = match vk { VK_LCONTROL | VK_RCONTROL | VK_CONTROL => CTRL, VK_LWIN | VK_RWIN => WIN, VK_LMENU => ALT,
+        VK_LSHIFT | VK_RSHIFT | VK_SHIFT => SHIFT, _ => 0 };
+    // a release is never seen if the lock screen took it; a stuck Alt or Shift would block the other combos
+    let up = |b: u8, vk: VIRTUAL_KEY| if bit != b && GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 == 0 { b } else { 0 };
+    let stale = up(ALT, VK_LMENU) | up(SHIFT, VK_SHIFT);
     let (fired, combo) = ui(|u| {
-        if alt_up && down { u.keys.0 &= !ALT; }
+        if down { u.keys.0 &= !stale; }
         let before = u.keys.1;
         let fired = tap(&mut u.keys, bit, down);
         (fired, if u.keys.1 != before { u.keys.1 } else { 0 })
     });
-    if combo == ALT_WIN { flow::mask_key(); } // otherwise letting go opens the Start menu or the window's menu bar
+    if matches!(combo, ALT_WIN | SHIFT_WIN) { flow::mask_key(); } // otherwise letting go opens the Start menu or the window's menu bar
     if fired != 0 { on_combo(fired); }
 }
 
@@ -521,7 +528,7 @@ fn tap((held, combo): &mut (u8, u8), bit: u8, down: bool) -> u8 {
     if bit == 0 { *combo = 0; return 0; } // Ctrl+Win+<other key> is a different shortcut, not a tap
     if down {
         *held |= bit;
-        if matches!(*held, CTRL_WIN | ALT_WIN) { *combo = *held; } else if held.count_ones() == 3 { *combo = 0; }
+        if matches!(*held, CTRL_WIN | ALT_WIN | SHIFT_WIN) { *combo = *held; } else if held.count_ones() > 2 { *combo = 0; }
         return 0;
     }
     *held &= !bit;
@@ -531,22 +538,22 @@ fn tap((held, combo): &mut (u8, u8), bit: u8, down: bool) -> u8 {
 /// Runs on the UI thread (the keyboard hook): keep it quick, heavy work goes to a thread.
 unsafe fn on_combo(combo: u8) {
     let now = Instant::now();
-    if S.recording.swap(false, SeqCst) { // either combo finishes
+    if S.recording.swap(false, SeqCst) { // any combo finishes
         audio::tone(&[880.0, 587.0]);
         let audio = std::mem::take(&mut *S.chunks.lock().unwrap());
-        let (homework, ctx) = ui(|u| { u.last_tap = Some((now, combo)); (u.homework, u.ctx.take()) });
+        let (mode, ctx) = ui(|u| { u.last_tap = Some((now, combo)); (u.mode, u.ctx.take()) });
         if audio.len() < RATE * 3 / 10 { return; } // ignore accidental taps
-        if homework { thread::spawn(move || process_homework(audio)); }
+        if mode == ALT_WIN { thread::spawn(move || process_homework(audio)); }
+        else if mode == SHIFT_WIN { thread::spawn(move || process_schedule(audio)); }
         else if let Some(ctx) = ctx { thread::spawn(move || process(audio, ctx)); }
     } else if ui(|u| u.last_tap.is_some_and(|(t, c)| c == combo && now - t < DOUBLE_TAP)) && S.ready.load(SeqCst) {
         S.chunks.lock().unwrap().clear();
-        let homework = combo == ALT_WIN;
-        let ctx = (!homework).then(|| {
+        let ctx = (combo == CTRL_WIN).then(|| {
             let (tx, rx) = mpsc::channel();
             thread::spawn(move || { let _ = tx.send(context::grab()); }); // read the screen while you talk
             rx
         });
-        ui(|u| { u.ctx = ctx; u.homework = homework; u.last_tap = None; }); // so the finishing tap can't count as half of a new double-tap
+        ui(|u| { u.ctx = ctx; u.mode = combo; u.last_tap = None; }); // so the finishing tap can't count as half of a new double-tap
         S.recording.store(true, SeqCst);
         audio::tone(&[587.0, 880.0]);
     } else {
@@ -567,15 +574,30 @@ fn show_homework(o: homework::Outcome) {
     }
 }
 
-fn process_homework(audio: Vec<f32>) {
-    let text = {
-        let _job = Job::new();
-        match transcribe(&audio, &flow::words().join(", ")) {
-            Ok(segs) => segs.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join(" ").trim().to_string(),
-            Err(e) => { log(&format!("Homework note failed: {e}")); return flash("Couldn't transcribe that".into(), RED, 5); }
+/// The words of a homework note or schedule change; None (and a message on the pill) if there are none.
+fn heard(audio: &[f32]) -> Option<String> {
+    let _job = Job::new();
+    match transcribe(audio, &flow::words().join(", ")) {
+        Ok(segs) => {
+            let text = segs.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join(" ").trim().to_string();
+            if text.is_empty() { flash("Didn't hear anything".into(), GREY, 4); None } else { Some(text) }
         }
-    };
-    if text.is_empty() { return flash("Didn't hear anything".into(), GREY, 4); }
+        Err(e) => { log(&format!("Voice note failed: {e}")); flash("Couldn't transcribe that".into(), RED, 5); None }
+    }
+}
+
+fn process_schedule(audio: Vec<f32>) {
+    let Some(text) = heard(&audio) else { return };
+    flash("Changing schedule…".into(), GREY, 130);
+    match schedule::change(&text) {
+        schedule::Outcome::Changed(s) => flash(format!("✓  {s}"), ACCENT, 8),
+        schedule::Outcome::NotChanged(s) => flash(s, GREY, 8),
+        schedule::Outcome::Failed(e) => flash(e, RED, 10),
+    }
+}
+
+fn process_homework(audio: Vec<f32>) {
+    let Some(text) = heard(&audio) else { return };
     if let Err(e) = homework::add(&text) { log(&format!("Homework note not written ({e}): {text}")); return flash("Couldn't save the note".into(), RED, 6); }
     flash("Saving homework…".into(), GREY, 120);
     homework::flush(show_homework);
@@ -686,6 +708,8 @@ mod tests {
         let run = |events: &[(u8, bool)]| { let mut k = (0, 0); events.iter().map(|&(b, d)| tap(&mut k, b, d)).filter(|&c| c != 0).collect::<Vec<_>>() };
         assert_eq!(run(&[(CTRL, true), (WIN, true), (WIN, false), (CTRL, false)]), [CTRL_WIN]);
         assert_eq!(run(&[(WIN, true), (ALT, true), (WIN, false), (ALT, false)]), [ALT_WIN]);
+        assert_eq!(run(&[(SHIFT, true), (WIN, true), (SHIFT, false), (WIN, false)]), [SHIFT_WIN]);
+        assert!(run(&[(WIN, true), (SHIFT, true), (0, true), (0, false), (SHIFT, false), (WIN, false)]).is_empty()); // Win+Shift+S
         assert!(run(&[(ALT, true), (WIN, true), (0, true), (0, false), (WIN, false), (ALT, false)]).is_empty()); // Alt+Win+key
         assert!(run(&[(CTRL, true), (ALT, true), (WIN, true), (WIN, false), (ALT, false), (CTRL, false)]).is_empty());
         assert!(run(&[(ALT, true), (ALT, false), (WIN, true), (WIN, false)]).is_empty());

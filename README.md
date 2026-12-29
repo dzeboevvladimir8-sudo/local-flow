@@ -17,6 +17,8 @@ It also has a **note-taker** that records your mic and system audio, transcribes
 - **Dictate:** tap `Ctrl+Win` twice to start, once to finish. The text is pasted into the active window.
 - **Homework:** tap `Alt+Win` twice, say *"homework for this lesson, exercises 4 to 9, due Thursday"*, tap once to finish.
   Claude works out which lesson just ended and adds an all-day `HW ...` event on the due date in Google Calendar.
+- **Schedule:** tap `Shift+Win` twice, say *"maths moves from Tuesday to Thursday this week"*, tap once to finish.
+  Claude edits that one lesson in Google Calendar (move, cancel, or add a one-off); the other weeks stay as they are.
 - **Notes:** start and stop from the tray icon or the app window.
 - **Teach it:** in the History tab, edit a result the way it should have come out and click **Save fix**. Your last 20 fixes are given to Claude as examples, so it learns how you talk. They're stored locally in `data/fixes.jsonl`.
 - **Your words:** put names and terms, one per line, in `data/words.txt` so Whisper spells them right.
@@ -69,11 +71,17 @@ These use your Claude plan, not the API key: they run the [Claude Code](https://
 in with claude.ai and have the Google Calendar connector on. Lessons need to be in your calendar. A note is written to
 `data/homework/` first and retried every 10 minutes until the calendar confirms it.
 
+### Schedule changes
+
+Same setup as homework notes. A change that fails is not retried, so nothing moves later by surprise: say it again.
+What was said and what changed are in `data/log.txt`.
+
 ## Privacy
 
 - Audio never leaves your machine. Whisper runs locally.
 - For each dictation, the **transcript plus the active window's title and visible text** (up to 2,000 characters, read via UI Automation or Windows OCR) are sent to the Anthropic API for cleanup. Windows whose title contains bank, password, 1Password, Bitwarden, KeePass or PayPal have only their title sent, never their text.
 - For each homework note, the transcript goes to Claude, which reads your calendar events around that time and the due date.
+- For each schedule change, the transcript goes to Claude, which reads your calendar events on the days involved.
 - History, notes and logs are stored only in the local `data/` folder.
 
 ## License

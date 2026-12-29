@@ -6,8 +6,8 @@ use serde_json::Value;
 use std::{fs, io::{Read, Write}, os::windows::process::CommandExt, path::PathBuf, process::{Command, Stdio},
           sync::Mutex, thread, time::{Duration, Instant}};
 
-const LIST: &str = "mcp__claude_ai_Google_Calendar__list_events";
-const CREATE: &str = "mcp__claude_ai_Google_Calendar__create_event";
+pub const LIST: &str = "mcp__claude_ai_Google_Calendar__list_events";
+pub const CREATE: &str = "mcp__claude_ai_Google_Calendar__create_event";
 const NOT_HOMEWORK: &str = "Not homework";
 const TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -69,15 +69,16 @@ fn file_note(id: &str, text: &str, retry: bool) -> Outcome {
     let when = NaiveDateTime::parse_from_str(id, "%Y%m%d-%H%M%S").unwrap_or_else(|_| Local::now().naive_local());
     let msg = format!("Spoken: {}\nNote id: {id}\n{}<transcript>\n{text}\n</transcript>", when.format("%A %Y-%m-%d %H:%M"),
         if retry { "This is a retry.\n" } else { "" });
-    match run_claude(&msg) { Ok(out) => read_result(&out), Err(e) => Outcome::Failed(e) }
+    match run_claude(PROMPT, &[LIST, CREATE], &msg) { Ok(out) => read_result(&out), Err(e) => Outcome::Failed(e) }
 }
 
-fn run_claude(msg: &str) -> Result<String, String> {
+/// One Claude Code call that can use only the given calendar tools; returns its stream-json output.
+pub fn run_claude(prompt: &str, tools: &[&str], msg: &str) -> Result<String, String> {
     let exe = std::env::var("USERPROFILE").map(|h| PathBuf::from(h).join(r".local\bin\claude.exe")).ok()
         .filter(|p| p.exists()).unwrap_or_else(|| "claude".into());
     let mut cmd = Command::new(exe);
-    cmd.args(["-p", "--model", "claude-sonnet-5-6", "--system-prompt", PROMPT, "--tools", "", "--allowedTools", LIST, CREATE,
-              "--setting-sources", "", "--no-session-persistence", "--output-format", "stream-json", "--verbose"]);
+    cmd.args(["-p", "--model", "claude-sonnet-5-6", "--system-prompt", prompt, "--tools", "", "--allowedTools"]).args(tools)
+        .args(["--setting-sources", "", "--no-session-persistence", "--output-format", "stream-json", "--verbose"]);
     for (k, _) in std::env::vars() { // an API key would be billed instead of the plan
         if k.starts_with("ANTHROPIC_") || k.starts_with("CLAUDE") { cmd.env_remove(k); }
     }
